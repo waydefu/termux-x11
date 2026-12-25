@@ -1155,6 +1155,18 @@ public class MainActivity extends AppCompatActivity {
             getLorieView().getDisplay().getRealMetrics(m);
     }
 
+    /**
+     * A captured mouse reports SOURCE_MOUSE_RELATIVE (trackball class), which Android hands over once per frame. Ask for
+     * every sample as it arrives. ViewGroup takes non-pointer sources only from its focused child, so this is asked for
+     * each time capture is gained, not once in onCreate.
+     */
+    @Override
+    public void onPointerCaptureChanged(boolean hasCapture) {
+        super.onPointerCaptureChanged(hasCapture);
+        if (hasCapture && SDK_INT >= VERSION_CODES.R && getLorieView() != null)
+            getLorieView().requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_TRACKBALL);
+    }
+
     public void setCapturingEnabled(boolean enabled) {
         if (mInputHandler != null)
             mInputHandler.setCapturingEnabled(enabled);
