@@ -32,6 +32,17 @@
 #include "list.h"
 #include "lorie.h"
 
+static int64_t monotonicNs() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void sleepUntil(int64_t ns) {
+    timespec ts = { .tv_sec = (time_t) (ns / 1000000000LL), .tv_nsec = (long) (ns % 1000000000LL) };
+    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+}
+
 // libEGL exports this only since API 26, weak so the library still loads below that.
 __attribute__((weak)) EGLClientBuffer eglGetNativeClientBufferANDROID(const struct AHardwareBuffer* buffer);
 
@@ -1044,6 +1055,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     state->waitForNextFrame = true;
     lorie_mutex_unlock(&state->lock, &state->lockingPid);
 
+    int64_t handoverStart = monotonicNs();
     if (eglSwapBuffers(egl_display, sfc) != EGL_TRUE)
         printEglError("Failed to swap buffers", __LINE__);
 
@@ -1056,6 +1068,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     fence = eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr);
     eglClientWaitSyncKHR(egl_display, fence, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR, EGL_FOREVER);
     eglDestroySyncKHR(egl_display, fence);
+    handoverTime = monotonicNs() - handoverStart;
 
     state->renderedFrames++;
 }
@@ -1094,6 +1107,29 @@ bool Renderer::shouldWait(bool *waitingForBuffers) {
     return true;
 }
 
+// Test only, see queueWait in lorie.h.
+void Renderer::drainQueue() {
+    int64_t now = monotonicNs();
+    if (state->queueWait && state->vsyncPeriod) {
+        longHandovers = handoverTime > state->queueWait ? longHandovers + 1 : 0;
+        if (longHandovers >= 3 && now - lastDrain > state->drainInterval) {
+            sleepUntil(now + state->vsyncPeriod);
+            lastDrain = now;
+            longHandovers = 0;
+            drains++;
+        }
+    }
+
+    handoverSum += handoverTime;
+    if (++handovers == 120) {
+        __android_log_print(ANDROID_LOG_INFO, "tx11-frame", "delay %lld wait %lld handover avg %lld us drains %d",
+                            (long long) state->frameDelay / 1000, (long long) state->queueWait / 1000,
+                            (long long) handoverSum / 120000, drains);
+        handovers = drains = 0;
+        handoverSum = 0;
+    }
+}
+
 // Test only, see frameDelay in lorie.h.
 void Renderer::waitForFrameStart() {
     // A frame that is late by no more than this still starts at once, a later one is left for the next start.
@@ -1102,9 +1138,7 @@ void Renderer::waitForFrameStart() {
     if (!delay || !period)
         return;
 
-    timespec ts{};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    int64_t now = ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    int64_t now = monotonicNs();
     int64_t late = (now - state->vsyncTime - delay) % period;
     if (late < 0)
         late += period;
@@ -1113,8 +1147,7 @@ void Renderer::waitForFrameStart() {
     // Starts drift a little with the vsync time, half a period tells this frame's start from the previous one.
     if (late > slack || start - lastFrameStart < period / 2) {
         start += period;
-        ts = { .tv_sec = (time_t) (start / 1000000000LL), .tv_nsec = (long) (start % 1000000000LL) };
-        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+        sleepUntil(start);
     }
     lastFrameStart = start;
 }
@@ -1176,6 +1209,7 @@ void Renderer::threadLoop() {
         bool gpuCopyPending = state && state->gpuCopyQueue.readIndex != state->gpuCopyQueue.writeIndex;
         if (state && state->surfaceAvailable && !mustWaitForVsync() &&
             (state->drawRequested || state->cursor.moved || state->cursor.updated || gpuCopyPending)) {
+            drainQueue();
             waitForFrameStart();
             redrawLocked(&waitingForBuffers);
         }

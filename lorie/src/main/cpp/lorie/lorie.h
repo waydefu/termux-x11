@@ -245,6 +245,13 @@ struct lorie_shared_server_state {
     volatile int64_t vsyncPeriod;
     volatile int64_t frameDelay;
 
+    /*
+     * Test only: a frame that misses the compositor leaves one more frame queued for good. It shows as handing over a frame
+     * taking longer than queueWait, the time to get a free buffer. Leave out one frame then, at most once per drainInterval.
+     */
+    volatile int64_t queueWait;
+    volatile int64_t drainInterval;
+
     /* Needed to show FPS counter in logcat */
     volatile int renderedFrames;
 
@@ -359,6 +366,9 @@ struct Renderer {
     void redrawLocked(bool* waitingForBuffers);
     bool shouldWait(bool* waitingForBuffers);
     int64_t lastFrameStart = 0;
+    int64_t lastDrain = 0, handoverTime = 0, handoverSum = 0;
+    int longHandovers = 0, handovers = 0, drains = 0;
+    void drainQueue();
     void waitForFrameStart();
     bool mustWaitForVsync() const;
     void threadLoop();

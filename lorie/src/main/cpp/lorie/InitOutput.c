@@ -731,22 +731,23 @@ static void lorieWorkingQueueCallback(int fd, int __unused ready, void __unused 
     eventfd_read(fd, &dummy);
 }
 
-// Test only, see frameDelay in lorie.h. The value, in microseconds, is read on every frame from the file named by
-// TERMUX_X11_FRAME_DELAY_FILE, so runs with and without the delay can alternate in one session.
-static long lorieFrameDelayNs(void) {
+// Test only, see frameDelay and queueWait in lorie.h. The file named by TERMUX_X11_FRAME_DELAY_FILE holds
+// "<delay us> <queue wait us> <drain interval ms>" and is read on every frame, so settings can alternate in one session.
+static void lorieReadFrameSettings(void) {
     static int fd = -2;
-    char text[16] = {0};
-    long us;
+    char text[64] = {0};
+    long delay = 0, wait = 0, interval = 0;
 
     if (fd == -2) {
         const char *path = getenv("TERMUX_X11_FRAME_DELAY_FILE");
         fd = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
     }
-    if (fd < 0 || pread(fd, text, sizeof(text) - 1, 0) <= 0)
-        return 0;
+    if (fd >= 0 && pread(fd, text, sizeof(text) - 1, 0) > 0)
+        sscanf(text, "%ld %ld %ld", &delay, &wait, &interval);
 
-    us = strtol(text, NULL, 10);
-    return us > 0 && us <= 16000 ? us * 1000 : 0;
+    pvfb->state->frameDelay = delay > 0 && delay <= 16000 ? delay * 1000 : 0;
+    pvfb->state->queueWait = wait > 0 && wait <= 16000 ? wait * 1000 : 0;
+    pvfb->state->drainInterval = interval > 0 && interval <= 60000 ? interval * 1000000 : 0;
 }
 
 void lorieChoreographerFrameCallback(long t, AChoreographer* d) {
@@ -757,7 +758,7 @@ void lorieChoreographerFrameCallback(long t, AChoreographer* d) {
         if (period > 4000000 && period < 25000000)
             pvfb->state->vsyncPeriod = period;
         pvfb->state->vsyncTime = t;
-        pvfb->state->frameDelay = lorieFrameDelayNs();
+        lorieReadFrameSettings();
     }
     if (pScreenPtr) {
         QueueWorkProc(lorieRedraw, NULL, NULL);
