@@ -25,6 +25,7 @@
 #include <dlfcn.h>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -1093,6 +1094,25 @@ bool Renderer::shouldWait(bool *waitingForBuffers) {
     return true;
 }
 
+// Test only, see frameDelay in lorie.h.
+void Renderer::waitForFrameStart() const {
+    int64_t delay = state->frameDelay, period = state->vsyncPeriod;
+    if (!delay || !period)
+        return;
+
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = ts.tv_sec * 1000000000LL + ts.tv_nsec, start = state->vsyncTime + delay;
+    if (start < now)
+        start += (now - start + period - 1) / period * period;
+    // The vsync time may be from the future, but never by more than a frame.
+    else if (start - now > period)
+        start -= (start - now) / period * period;
+
+    ts = { .tv_sec = (time_t) (start / 1000000000LL), .tv_nsec = (long) (start % 1000000000LL) };
+    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+}
+
 void Renderer::threadLoop() {
     LorieBuffer* buf;
     bool waitingForBuffers = false;
@@ -1143,8 +1163,10 @@ void Renderer::threadLoop() {
         // lock+fence with the root/cursor draw, instead of two GPU round trips per frame.
         bool gpuCopyPending = state && state->gpuCopyQueue.readIndex != state->gpuCopyQueue.writeIndex;
         if (state && state->surfaceAvailable && !state->waitForNextFrame &&
-            (state->drawRequested || state->cursor.moved || state->cursor.updated || gpuCopyPending))
+            (state->drawRequested || state->cursor.moved || state->cursor.updated || gpuCopyPending)) {
+            waitForFrameStart();
             redrawLocked(&waitingForBuffers);
+        }
         else if (gpuCopyPending)
             applyPendingGpuCopies();
 

@@ -236,6 +236,15 @@ struct lorie_shared_server_state {
      */
     volatile uint8_t waitForNextFrame;
 
+    /*
+     * Test only: when frameDelay is set, the renderer starts every frame exactly that long after a vsync, so there is never
+     * more than one frame per vsync. Without it a cursor move draws at once and the vsync that follows draws again; the
+     * extra frame stays queued and every later one waits behind it. All values are nanoseconds, CLOCK_MONOTONIC.
+     */
+    volatile int64_t vsyncTime;
+    volatile int64_t vsyncPeriod;
+    volatile int64_t frameDelay;
+
     /* Needed to show FPS counter in logcat */
     volatile int renderedFrames;
 
@@ -349,6 +358,7 @@ struct Renderer {
     void applyPendingGpuCopies();
     void redrawLocked(bool* waitingForBuffers);
     bool shouldWait(bool* waitingForBuffers);
+    void waitForFrameStart() const;
     void threadLoop();
     void bindTexture(GLuint id) const;
     void notifyGpuCopyDone() const;

@@ -13,7 +13,6 @@
 #endif
 
 #include <fcntl.h>
-#include <time.h>
 #include <sys/eventfd.h>
 #include <sys/errno.h>
 #include <libxcvt/libxcvt.h>
@@ -732,9 +731,8 @@ static void lorieWorkingQueueCallback(int fd, int __unused ready, void __unused 
     eventfd_read(fd, &dummy);
 }
 
-// Test only: how long after vsync a frame is started, in microseconds. The compositor picks the frame up well after
-// vsync, so starting later lets it carry newer cursor positions and drawing. The value is read from the file named by
-// TERMUX_X11_FRAME_DELAY_FILE on every frame, so runs with and without the delay can alternate in one session.
+// Test only, see frameDelay in lorie.h. The value, in microseconds, is read on every frame from the file named by
+// TERMUX_X11_FRAME_DELAY_FILE, so runs with and without the delay can alternate in one session.
 static long lorieFrameDelayNs(void) {
     static int fd = -2;
     char text[16] = {0};
@@ -752,12 +750,14 @@ static long lorieFrameDelayNs(void) {
 }
 
 void lorieChoreographerFrameCallback(long t, AChoreographer* d) {
-    long delay = lorieFrameDelayNs();
     AChoreographer_postFrameCallback(d, (AChoreographer_frameCallback) lorieChoreographerFrameCallback, d);
-    if (delay) {
-        // Counted from vsync, not from now: a late callback must not add its own lateness to the delay.
-        struct timespec ts = { .tv_sec = (t + delay) / 1000000000L, .tv_nsec = (t + delay) % 1000000000L };
-        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+    if (pvfb->state) {
+        int64_t period = t - pvfb->state->vsyncTime;
+        // Anything else is a missed callback or the first one.
+        if (period > 4000000 && period < 25000000)
+            pvfb->state->vsyncPeriod = period;
+        pvfb->state->vsyncTime = t;
+        pvfb->state->frameDelay = lorieFrameDelayNs();
     }
     if (pScreenPtr) {
         QueueWorkProc(lorieRedraw, NULL, NULL);
