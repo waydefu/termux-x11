@@ -1082,7 +1082,7 @@ bool Renderer::shouldWait(bool *waitingForBuffers) {
         lastRequestedBufferId = state->rootWindowTextureID;
     }
 
-    if (!state || !state->surfaceAvailable || state->waitForNextFrame || *waitingForBuffers)
+    if (!state || !state->surfaceAvailable || mustWaitForVsync() || *waitingForBuffers)
         // Even in the case if there are pending changes, we can not draw it without rendering surface
         return true;
 
@@ -1095,22 +1095,34 @@ bool Renderer::shouldWait(bool *waitingForBuffers) {
 }
 
 // Test only, see frameDelay in lorie.h.
-void Renderer::waitForFrameStart() const {
+void Renderer::waitForFrameStart() {
+    // A frame that is late by no more than this still starts at once, a later one is left for the next start.
+    constexpr int64_t slack = 3000000;
     int64_t delay = state->frameDelay, period = state->vsyncPeriod;
     if (!delay || !period)
         return;
 
     timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    int64_t now = ts.tv_sec * 1000000000LL + ts.tv_nsec, start = state->vsyncTime + delay;
-    if (start < now)
-        start += (now - start + period - 1) / period * period;
-    // The vsync time may be from the future, but never by more than a frame.
-    else if (start - now > period)
-        start -= (start - now) / period * period;
+    int64_t now = ts.tv_sec * 1000000000LL + ts.tv_nsec;
+    int64_t late = (now - state->vsyncTime - delay) % period;
+    if (late < 0)
+        late += period;
 
-    ts = { .tv_sec = (time_t) (start / 1000000000LL), .tv_nsec = (long) (start % 1000000000LL) };
-    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+    int64_t start = now - late;
+    // Starts drift a little with the vsync time, half a period tells this frame's start from the previous one.
+    if (late > slack || start - lastFrameStart < period / 2) {
+        start += period;
+        ts = { .tv_sec = (time_t) (start / 1000000000LL), .tv_nsec = (long) (start % 1000000000LL) };
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+    }
+    lastFrameStart = start;
+}
+
+// waitForFrameStart already keeps to one frame per vsync, waiting for the vsync callback too would lose frames whenever
+// that callback is late.
+bool Renderer::mustWaitForVsync() const {
+    return state->waitForNextFrame && !(state->frameDelay && state->vsyncPeriod);
 }
 
 void Renderer::threadLoop() {
@@ -1162,7 +1174,7 @@ void Renderer::threadLoop() {
         // Prefer a full redraw over the standalone apply below so a pending GPU copy shares one
         // lock+fence with the root/cursor draw, instead of two GPU round trips per frame.
         bool gpuCopyPending = state && state->gpuCopyQueue.readIndex != state->gpuCopyQueue.writeIndex;
-        if (state && state->surfaceAvailable && !state->waitForNextFrame &&
+        if (state && state->surfaceAvailable && !mustWaitForVsync() &&
             (state->drawRequested || state->cursor.moved || state->cursor.updated || gpuCopyPending)) {
             waitForFrameStart();
             redrawLocked(&waitingForBuffers);

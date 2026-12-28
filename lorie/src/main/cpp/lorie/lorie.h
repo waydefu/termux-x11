@@ -358,7 +358,9 @@ struct Renderer {
     void applyPendingGpuCopies();
     void redrawLocked(bool* waitingForBuffers);
     bool shouldWait(bool* waitingForBuffers);
-    void waitForFrameStart() const;
+    int64_t lastFrameStart = 0;
+    void waitForFrameStart();
+    bool mustWaitForVsync() const;
     void threadLoop();
     void bindTexture(GLuint id) const;
     void notifyGpuCopyDone() const;
